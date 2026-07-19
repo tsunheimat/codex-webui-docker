@@ -36,6 +36,83 @@ both `image: codex-webui:0.2.0` fields in `deployment.yaml` with an immutable
 image reference available to the cluster. The init and main containers must
 use the same image.
 
+## Published GHCR image
+
+Every GitHub push, whether it updates a branch or a tag, builds exactly one
+`linux/amd64` image for `ghcr.io/tsunheimat/codex-webui-docker`. When the tag is
+absent, the workflow publishes it; when the tag already exists, the workflow
+still completes the build but disables the push so the existing registry
+artifact cannot be overwritten. The image's only tag is the Dockerfile's
+`ARG CODEX_VERSION` value followed by the first 12 hexadecimal characters of
+the pushed commit SHA:
+
+```text
+ghcr.io/tsunheimat/codex-webui-docker:<CODEX_VERSION>-<12-character-commit-sha>
+```
+
+For example, a Dockerfile version of `0.144.6` and a commit beginning with
+`c126a8cf1c4c` produce the tag `0.144.6-c126a8cf1c4c`. The workflow does not
+publish `latest`, branch-name, or SemVer alias tags. Treat a commit-qualified
+tag as immutable: choose a new tag to roll forward or back. Before every build,
+the workflow uses its short-lived `GITHUB_TOKEN` to perform an authenticated
+GHCR manifest probe. A `404` permits the build to push, a `200` makes the same
+build run without pushing, and authentication, network, token-exchange, or
+unexpected-status failures stop the job. Workflow-level concurrency is keyed
+by the full commit SHA with cancellation disabled, so overlapping branch, tag,
+or rerun executions for the same commit serialize the complete probe, build,
+and conditional-push sequence. The later run waits; after the first run
+publishes, it observes `200`, still rebuilds, and does not push. Consequently,
+rerunning a workflow or pushing the same commit through another ref leaves an
+already-published tag unchanged. The repository's helper prints the exact tag
+and rejects ambiguous Dockerfile declarations or invalid commit SHAs:
+
+```bash
+scripts/container-image-tag.sh Dockerfile <full-40-character-commit-sha>
+```
+
+The checked-in manifest deliberately retains the local
+`codex-webui:0.2.0` development image, so it never points at a future or moving
+registry tag. For a declarative k3s deployment, set a Kustomize image override
+in an operator-owned overlay (substitute the selected immutable tag):
+
+```yaml
+images:
+  - name: codex-webui
+    newName: ghcr.io/tsunheimat/codex-webui-docker
+    newTag: <CODEX_VERSION>-<12-character-commit-sha>
+```
+
+That single Kustomize image rule updates both the init container and the main
+container because both use the image name `codex-webui`. Alternatively, after
+the Deployment exists, update both containers together:
+
+```bash
+IMAGE='ghcr.io/tsunheimat/codex-webui-docker:<immutable-tag>'
+kubectl set image deployment/codex-webui \
+  initialize-codex-home="$IMAGE" \
+  webui="$IMAGE"
+```
+
+The first GHCR publication creates a private package by default; package
+visibility and repository access are managed in GitHub's package settings. A
+public GHCR package can be pulled anonymously, so the Pod does not need an
+`imagePullSecret`. A private package requires registry credentials with package
+read access on every node that may pull it. Create that pull Secret out of band
+in the Deployment's namespace, never commit it, and add its name to the Pod
+template in the operator-owned overlay:
+
+```yaml
+spec:
+  template:
+    spec:
+      imagePullSecrets:
+        - name: ghcr-pull
+```
+
+The publishing workflow itself uses only the short-lived repository
+`GITHUB_TOKEN`; a cluster pull credential is a separate operator-owned input
+and is not included in this repository.
+
 ## Create the operator-owned inputs
 
 The Deployment expects these existing objects in its namespace:
