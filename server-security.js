@@ -112,8 +112,9 @@ export function isAllowedBrowserRpcMethod(method) {
   return typeof method === "string" && BROWSER_RPC_METHODS.has(method);
 }
 
-export function isRequestAuthorized({ remoteAddress, hostHeader, authorization, accessToken, cookie = null, origin = null, fetchSite = null, forwardedFor = null, forwarded = null, realIp = null, allowLoopback = true, now = Date.now() }) {
+export function isRequestAuthorized({ remoteAddress, hostHeader, authorization, accessToken, cookie = null, origin = null, fetchSite = null, forwardedFor = null, forwarded = null, realIp = null, allowLoopback = true, trustedProxy = false, now = Date.now() }) {
   if (fetchSite === "cross-site" || !isSameOrigin(origin, hostHeader)) return false;
+  if (trustedProxy) return true;
   const proxied = Boolean(forwardedFor || forwarded || realIp);
   if (allowLoopback && !proxied && isLoopbackAddress(remoteAddress) && isLoopbackHost(hostHeader)) return true;
   if (accessToken) {
@@ -156,7 +157,7 @@ export function unauthorizedResponse(res) {
   res.end(JSON.stringify({ error: "Authentication required" }));
 }
 
-export function isAuthorizedHttpRequest(req, accessToken, allowLoopback = true) {
+export function isAuthorizedHttpRequest(req, accessToken, allowLoopback = true, trustedProxy = false) {
   return isRequestAuthorized({
     remoteAddress: req.socket.remoteAddress,
     hostHeader: req.headers.host,
@@ -169,5 +170,6 @@ export function isAuthorizedHttpRequest(req, accessToken, allowLoopback = true) 
     forwarded: req.headers.forwarded,
     realIp: req.headers["x-real-ip"],
     allowLoopback,
+    trustedProxy,
   });
 }

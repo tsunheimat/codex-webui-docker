@@ -4,6 +4,25 @@ import { resolve, sep } from "node:path";
 
 const inside = (path, root) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 
+function canonicalDirectory(path) {
+  try {
+    const canonical = realpathSync(resolve(path));
+    return statSync(canonical).isDirectory() ? canonical : null;
+  } catch { return null; }
+}
+
+export function resolveBoundedDirectory(input, allowedRoots, fallback = allowedRoots[0]) {
+  const roots = allowedRoots.map(canonicalDirectory);
+  if (!roots.length || roots.some(root => !root)) throw new Error("Allowed browse root is not a directory");
+  const canonicalRoots = roots;
+  const bounded = candidate => {
+    if (typeof candidate !== "string" || !candidate.trim()) return null;
+    const canonical = canonicalDirectory(candidate);
+    return canonical && canonicalRoots.some(root => inside(canonical, root)) ? canonical : null;
+  };
+  return bounded(input) || bounded(fallback) || canonicalRoots[0];
+}
+
 export function resolveBrowsePath(input = "~", allowedRoots = [homedir()], home = homedir()) {
   const expanded = input === "~" ? home : input.startsWith("~/") ? resolve(home, input.slice(2)) : resolve(input);
   const roots = allowedRoots.map((root) => resolve(root));

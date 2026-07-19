@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve, extname } from "node:path";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer } from "node:http";
-import { networkInterfaces } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { WebSocketServer, WebSocket } from "ws";
-import { defaultBrowseRoots, isDirectory, listFolders, resolveBrowsePath } from "./folder-service.js";
+import { defaultBrowseRoots, isDirectory, listFolders, resolveBoundedDirectory, resolveBrowsePath } from "./folder-service.js";
 import { applyReviewPatch } from "./review-service.js";
 import { ReviewDiffStore, parseReviewPatchRequest } from "./review-state.js";
 import { createTerminalSession, normalizeTerminalResize, resolveTerminalCwd } from "./terminal-service.js";
@@ -33,11 +33,15 @@ const port = Number(process.env.PORT || 8899);
 const accessToken = process.env.CODEX_WEBUI_ACCESS_TOKEN || null;
 const password = process.env.CODEX_WEBUI_PASSWORD || null;
 const authSecret = password || accessToken;
+const trustedProxy = process.env.CODEX_WEBUI_TRUSTED_PROXY === "true";
 const localhostOnly = host === "127.0.0.1" || host === "::1" || host === "localhost";
 const publicDir = resolve(import.meta.dir, "public");
+const runtimeDir = resolve(process.env.CODEX_WEBUI_RUNTIME_DIR || join(tmpdir(), `codex-webui-${process.pid}`));
+mkdirSync(runtimeDir, { recursive: true });
 const homeDir = process.env.HOME || process.cwd();
-const defaultCwd = resolve(process.env.CODEX_WEBUI_CWD || import.meta.dir);
-const browseRoots = defaultBrowseRoots(homeDir);
+const browseHome = resolve(process.env.CODEX_WEBUI_BROWSE_ROOT || homeDir);
+const browseRoots = defaultBrowseRoots(browseHome);
+const defaultCwd = resolveBoundedDirectory(process.env.CODEX_WEBUI_CWD || import.meta.dir, browseRoots, browseHome);
 const reviewRoots = [resolve(process.env.CODEX_WEBUI_REVIEW_ROOT || defaultCwd)];
 const clients = new Set<WebSocket>();
 const terminalSessions = new Map<WebSocket, ReturnType<typeof createTerminalSession>>();
@@ -202,9 +206,9 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url || "/", "http://localhost");
   const loginAssets = new Set(["/", "/index.html", "/style.css", "/auth-bootstrap.js", "/codex-brand.js"]);
   if (url.pathname === "/api/auth/status") {
-    const authenticated = isAuthorizedHttpRequest(req, authSecret, localhostOnly);
+    const authenticated = isAuthorizedHttpRequest(req, authSecret, localhostOnly, trustedProxy);
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-    res.end(JSON.stringify({ passwordRequired: Boolean(password), authenticated }));
+    res.end(JSON.stringify({ passwordRequired: !trustedProxy && Boolean(password), authenticated }));
     return;
   }
   if (url.pathname === "/api/auth/login") {
@@ -251,7 +255,7 @@ const server = createServer(async (req, res) => {
     });
     return;
   }
-  if (!isAuthorizedHttpRequest(req, authSecret, localhostOnly)) {
+  if (!isAuthorizedHttpRequest(req, authSecret, localhostOnly, trustedProxy)) {
     if (loginAssets.has(url.pathname)) {
       const file = resolvePublicAsset(url.pathname, publicDir);
       if (file) {
@@ -268,9 +272,14 @@ const server = createServer(async (req, res) => {
     res.end(JSON.stringify({ ok: true, codex: connected, version: "0.2.0" }));
     return;
   }
+  if (url.pathname === "/api/ready") {
+    res.writeHead(connected ? 200 : 503, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify({ ready: connected }));
+    return;
+  }
   if (url.pathname === "/api/config") {
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ home: homeDir, defaultCwd, reviewRoot: reviewRoots[0] }));
+    res.end(JSON.stringify({ home: browseHome, defaultCwd, browseRoot: browseRoots[0], reviewRoot: reviewRoots[0] }));
     return;
   }
   if (url.pathname === "/api/workspace/context") {
@@ -299,7 +308,7 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/api/account" || url.pathname === "/api/account/avatar") {
     const proxied = Boolean(req.headers["x-forwarded-for"] || req.headers.forwarded || req.headers["x-real-ip"]);
-    if (!localhostOnly || proxied || !isLocalAccountRequest(req.socket.remoteAddress, req.headers.host, req.headers["sec-fetch-site"] as string | undefined)) {
+    if (!trustedProxy && (!localhostOnly || proxied || !isLocalAccountRequest(req.socket.remoteAddress, req.headers.host, req.headers["sec-fetch-site"] as string | undefined))) {
       res.writeHead(403, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       res.end(JSON.stringify({ error: "Account identity is available only on localhost" }));
       return;
@@ -338,7 +347,7 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/api/folders") {
     try {
-      const path = resolveBrowsePath(url.searchParams.get("path") || "~", browseRoots, homeDir);
+      const path = resolveBrowsePath(url.searchParams.get("path") || "~", browseRoots, browseHome);
       if (!isDirectory(path)) throw new Error("Directory not found");
       res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       res.end(JSON.stringify(listFolders(path, browseRoots)));
@@ -408,6 +417,15 @@ const server = createServer(async (req, res) => {
     res.end(readFileSync(file));
     return;
   }
+  if (url.pathname === "/app.bundle.js") {
+    const file = resolveSafeRegularFile(runtimeDir, "app.bundle.js");
+    if (!file) {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Not found"); return;
+    }
+    res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
+    res.end(readFileSync(file));
+    return;
+  }
   const file = resolvePublicAsset(url.pathname, publicDir);
   if (!file) {
     res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Not found"); return;
@@ -422,7 +440,7 @@ server.on("upgrade", (req, socket, head) => {
   let pathname = "";
   try { pathname = new URL(req.url || "/", "http://localhost").pathname; }
   catch { socket.destroy(); return; }
-  if ((pathname !== "/ws" && pathname !== "/terminal") || !isAuthorizedHttpRequest(req, authSecret, localhostOnly)) {
+  if ((pathname !== "/ws" && pathname !== "/terminal") || !isAuthorizedHttpRequest(req, authSecret, localhostOnly, trustedProxy)) {
     const body = JSON.stringify({ error: "Authentication required" });
     socket.end([
       "HTTP/1.1 401 Unauthorized",
@@ -492,7 +510,7 @@ terminalWss.on("connection", (client, req) => {
 
 const frontendBuild = await Bun.build({
   entrypoints: [resolve(publicDir, "app.js")],
-  outdir: publicDir,
+  outdir: runtimeDir,
   naming: "app.bundle.js",
   target: "browser",
   minify: false,
@@ -502,10 +520,11 @@ if (!frontendBuild.success) throw new Error(`Frontend build failed: ${frontendBu
 startCodex();
 server.listen(port, host, () => {
   console.log(`Codex WebUI listening on http://${host}:${port}`);
-  if (!localhostOnly && !authSecret) console.warn("[codex-webui] Non-localhost requests are disabled until CODEX_WEBUI_PASSWORD or CODEX_WEBUI_ACCESS_TOKEN is configured");
+  if (trustedProxy) console.warn("[codex-webui] Trusted-proxy mode is enabled; built-in HTTP and WebSocket password/token checks are bypassed");
+  if (!trustedProxy && !localhostOnly && !authSecret) console.warn("[codex-webui] Non-localhost requests are disabled until CODEX_WEBUI_PASSWORD or CODEX_WEBUI_ACCESS_TOKEN is configured");
   if (!localhostOnly) {
     const addresses = Object.values(networkInterfaces()).flat().filter((entry): entry is NonNullable<typeof entry> => !!entry && entry.family === "IPv4" && !entry.internal);
-    for (const entry of addresses) console.log(`LAN: http://${entry.address}:${port} (authentication required)`);
+    for (const entry of addresses) console.log(`LAN: http://${entry.address}:${port} (${trustedProxy ? "trusted proxy required" : "authentication required"})`);
   }
 });
 

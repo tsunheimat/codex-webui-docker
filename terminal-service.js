@@ -1,11 +1,11 @@
-import { chmodSync, realpathSync, statSync } from 'node:fs';
+import { chmodSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveBoundedDirectory } from './folder-service.js';
 
 const require = createRequire(import.meta.url);
-const inside = (path, root) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 
 export function normalizeTerminalResize(message) {
   if (!message || message.type !== 'resize') return null;
@@ -16,16 +16,7 @@ export function normalizeTerminalResize(message) {
 }
 
 export function resolveTerminalCwd(requested, allowedRoots, fallback) {
-  let canonicalFallback;
-  try { canonicalFallback = realpathSync(resolve(fallback)); }
-  catch { canonicalFallback = resolve(fallback); }
-  if (typeof requested !== 'string' || !requested.trim()) return canonicalFallback;
-  try {
-    const candidate = realpathSync(resolve(requested));
-    if (!statSync(candidate).isDirectory()) return canonicalFallback;
-    const roots = allowedRoots.map(root => realpathSync(resolve(root)));
-    return roots.some(root => inside(candidate, root)) ? candidate : canonicalFallback;
-  } catch { return canonicalFallback; }
+  return resolveBoundedDirectory(requested, allowedRoots, fallback);
 }
 
 function ensureNodePtySpawnHelper() {

@@ -1,0 +1,169 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codex-webui
+  labels:
+    app.kubernetes.io/name: codex-webui
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: codex-webui
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: codex-webui
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: initialize-codex-home
+          image: codex-webui:0.2.0
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - /app/container-init.sh
+          env:
+            - name: CODEX_HOME
+              value: /codex-home
+            - name: CODEX_USER_HOME
+              value: /codex-home/home
+            - name: CODEX_CONFIG_SOURCE
+              value: /bootstrap-config/config.toml
+            - name: CODEX_AUTH_SOURCE
+              value: /bootstrap-auth/auth.json
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: codex-home
+              mountPath: /codex-home
+            - name: codex-config
+              mountPath: /bootstrap-config
+              readOnly: true
+            - name: codex-auth
+              mountPath: /bootstrap-auth
+              readOnly: true
+      containers:
+        - name: webui
+          image: codex-webui:0.2.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: HOST
+              value: 0.0.0.0
+            - name: PORT
+              value: "8899"
+            - name: HOME
+              value: /codex-home/home
+            - name: CODEX_HOME
+              value: /codex-home
+            - name: CODEX_AUTH_PATH
+              value: /codex-home/auth.json
+            - name: CODEX_WEBUI_TRUSTED_PROXY
+              value: "true"
+            - name: CODEX_WEBUI_BROWSE_ROOT
+              value: /workspace
+            - name: CODEX_WEBUI_CWD
+              value: /workspace
+            - name: CODEX_WEBUI_REVIEW_ROOT
+              value: /workspace
+            - name: CODEX_WEBUI_RUNTIME_DIR
+              value: /tmp/codex-webui
+            - name: XDG_CACHE_HOME
+              value: /codex-home/home/.cache
+            - name: HISTFILE
+              value: /codex-home/home/.bash_history
+            - name: SHELL
+              value: /bin/bash
+            - name: TMPDIR
+              value: /tmp
+          ports:
+            - name: http
+              containerPort: 8899
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /api/ready
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: codex-home
+              mountPath: /codex-home
+            - name: workspace
+              mountPath: /workspace
+            - name: runtime
+              mountPath: /tmp
+      volumes:
+        - name: codex-home
+          persistentVolumeClaim:
+            claimName: codex-webui-codex-home
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: codex-webui-workspace
+        - name: runtime
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: codex-config
+          configMap:
+            name: codex-webui-codex-config
+            items:
+              - key: config.toml
+                path: config.toml
+            defaultMode: 0440
+        - name: codex-auth
+          secret:
+            secretName: codex-webui-oauth
+            items:
+              - key: auth.json
+                path: auth.json
+            defaultMode: 0440

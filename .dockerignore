@@ -1,0 +1,9 @@
+*
+!package.json
+!bun.lock
+!server.ts
+!*.js
+!profile-service.ts
+!container-init.sh
+!public/
+!public/**

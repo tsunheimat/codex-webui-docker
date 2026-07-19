@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listFolders, resolveBrowsePath } from "../folder-service.js";
+import { listFolders, resolveBoundedDirectory, resolveBrowsePath } from "../folder-service.js";
 
 describe("folder browser", () => {
   test("lists only visible directories in stable order", () => {
@@ -34,5 +34,16 @@ describe("folder browser", () => {
     symlinkSync(outside, link);
     expect(() => resolveBrowsePath(link, [root], root)).toThrow("outside allowed roots");
     expect(() => listFolders(link, [root])).toThrow("outside allowed roots");
+  });
+
+  test("resolves the default workspace cwd to a canonical directory inside the browse root", () => {
+    const root = mkdtempSync(join(tmpdir(), "codex-webui-default-root-"));
+    const outside = mkdtempSync(join(tmpdir(), "codex-webui-default-outside-"));
+    const project = join(root, "project");
+    mkdirSync(project);
+    expect(resolveBoundedDirectory(project, [root], root)).toBe(project);
+    expect(resolveBoundedDirectory(outside, [root], root)).toBe(root);
+    expect(resolveBoundedDirectory(join(root, "missing"), [root], root)).toBe(root);
+    expect(resolveBoundedDirectory(null, [root], root)).toBe(root);
   });
 });

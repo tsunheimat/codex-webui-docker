@@ -83,6 +83,20 @@ Direct `localhost` access remains available without the password screen. LAN req
 
 `CODEX_WEBUI_ACCESS_TOKEN` remains available for compatibility with Basic/Bearer clients. If both variables are set, the browser login uses `CODEX_WEBUI_PASSWORD`.
 
+### Container and k3s
+
+The repository includes a non-root image that pins Bun and Codex CLI, plus a
+single-replica k3s/Kubernetes deployment with separate persistent Codex state
+and workspace claims. See [deploy/k3s/README.md](./deploy/k3s/README.md) for the
+operator-owned ConfigMap/Secret contract, local manifest validation, and the
+trusted reverse-proxy boundary.
+
+> [!WARNING]
+> The supplied manifest explicitly trusts the entire cluster-internal network.
+> Any Pod that can connect directly to the `codex-webui` ClusterIP can bypass
+> the external OIDC proxy and obtain WebUI and terminal access. Use this
+> deployment only when that cluster-wide trust assumption is acceptable.
+
 ## Configuration
 
 Copy the example file if you want custom settings:
@@ -106,7 +120,10 @@ bun run start
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` | HTTP/WebSocket bind address |
 | `PORT` | `8899` | HTTP/WebSocket port |
+| `CODEX_WEBUI_PASSWORD` | unset | Enables the browser password login for non-localhost access |
 | `CODEX_WEBUI_ACCESS_TOKEN` | unset | Enables Basic Auth for every HTTP/WebSocket request; required for non-localhost access, username `codex` |
+| `CODEX_WEBUI_TRUSTED_PROXY` | unset | Set exactly to `true` only when an external authentication proxy is the sole user-facing path and direct backend reachability is trusted; bypasses built-in credentials for HTTP and both WebSockets while retaining same-origin checks |
+| `CODEX_WEBUI_BROWSE_ROOT` | `HOME` | Exact root bounding folder browsing, file search, workspace context, and terminal working directories |
 | `CODEX_WEBUI_CWD` | repository directory | Initial Codex working directory |
 | `CODEX_WEBUI_REVIEW_ROOT` | `CODEX_WEBUI_CWD` | Exact Git root allowed for Undo/Reapply |
 | `CODEX_HOME` | `~/.codex` | Codex state directory containing `auth.json` |
@@ -119,12 +136,13 @@ Codex WebUI can approve command execution and file changes on your machine. Trea
 
 - Do **not** expose port `8899` directly to the public Internet.
 - The default listener is `127.0.0.1`. Non-localhost HTTP and WebSocket requests require `CODEX_WEBUI_ACCESS_TOKEN`; use Basic Auth username `codex` and the token as the password.
+- `CODEX_WEBUI_TRUSTED_PROXY=true` is an explicit deployment trust mode, not an authentication implementation. It bypasses built-in credentials for all HTTP and WebSocket paths and retains same-origin checks. The supplied k3s manifest uses it only under the documented assumption that every cluster-internal workload with direct backend reachability is trusted.
 - Browser RPC uses an explicit allowlist and cannot invoke app-server `fs/*`, `config/*`, or account methods.
 - Static serving uses an asset allowlist and rejects symbolic links.
-- Filesystem browsing canonicalizes paths and rejects symlinks that escape the user's home directory.
+- Filesystem browsing canonicalizes paths and rejects symlinks that escape `CODEX_WEBUI_BROWSE_ROOT` (the user's home directory by default).
 - Review Undo/Reapply uses server-owned app-server diffs, rejects client-supplied `cwd`/diff data, symbolic-link patches, and sensitive targets such as `.git`, `.env`, and `node_modules`.
 - Read approval prompts before allowing commands.
-- Account identity combines app-server `account/read` data with Codex's authenticated profile endpoint. It is available only through direct localhost access; LAN clients receive the neutral Settings fallback. Email and raw avatar URLs are not exposed, avatars use a same-origin allowlisted proxy, and `auth.json` tokens remain server-only.
+- Account identity combines app-server `account/read` data with Codex's authenticated profile endpoint. It is available through direct localhost access or explicit trusted-proxy mode; other LAN clients receive the neutral Settings fallback. Email and raw avatar URLs are not exposed, avatars use a same-origin allowlisted proxy, and `auth.json` tokens remain server-only.
 - Never paste credentials into issues, screenshots, or public logs.
 
 See [SECURITY.md](./SECURITY.md) for the reporting policy.
@@ -194,6 +212,13 @@ Check both Bun and browser bundles:
 
 ```bash
 bun run check
+```
+
+Verify the trusted-proxy HTTP and dual-WebSocket contract with a disposable
+fake app-server:
+
+```bash
+bun run test:trusted-proxy
 ```
 
 With a running server:

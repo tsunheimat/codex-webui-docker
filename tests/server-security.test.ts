@@ -46,6 +46,21 @@ describe("WebUI server security boundary", () => {
     expect(isRequestAuthorized({ remoteAddress: "127.0.0.1", hostHeader: "localhost:8899", authorization: "Basic Y29kZXg6Y29ycmVjdCBob3JzZQ==", accessToken: "correct horse", allowLoopback: false })).toBe(true);
   });
 
+  test("bypasses the built-in gate only in explicit trusted-proxy mode", () => {
+    const proxiedRequest = {
+      remoteAddress: "10.42.0.25",
+      hostHeader: "codex.example.com",
+      authorization: null,
+      accessToken: null,
+      forwardedFor: "198.51.100.20",
+      origin: "https://codex.example.com",
+    };
+    expect(isRequestAuthorized(proxiedRequest)).toBe(false);
+    expect(isRequestAuthorized({ ...proxiedRequest, trustedProxy: true })).toBe(true);
+    expect(isRequestAuthorized({ ...proxiedRequest, trustedProxy: false })).toBe(false);
+    expect(isRequestAuthorized({ ...proxiedRequest, origin: "https://different.example.com", trustedProxy: true })).toBe(false);
+  });
+
   test("creates signed browser sessions without storing the configured password", () => {
     const session = createPasswordSession("correct horse", { now: 1_700_000_000_000, ttlMs: 60_000 });
     expect(session.token).not.toContain("correct horse");
