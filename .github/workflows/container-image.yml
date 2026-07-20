@@ -125,3 +125,16 @@ jobs:
           provenance: false
           sbom: false
           tags: ghcr.io/tsunheimat/codex-webui-docker:${{ steps.image_tag.outputs.tag }}
+
+      - name: Point latest at tagged commit
+        if: startsWith(github.ref, 'refs/tags/') && github.event.deleted == false
+        shell: bash
+        env:
+          IMAGE_NAME: ghcr.io/tsunheimat/codex-webui-docker
+          IMMUTABLE_TAG: ${{ steps.image_tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            --prefer-index=false \
+            --tag "${IMAGE_NAME}:latest" \
+            "${IMAGE_NAME}:${IMMUTABLE_TAG}"

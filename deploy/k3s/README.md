@@ -39,32 +39,43 @@ use the same image.
 ## Published GHCR image
 
 Every GitHub push, whether it updates a branch or a tag, builds exactly one
-`linux/amd64` image for `ghcr.io/tsunheimat/codex-webui-docker`. When the tag is
-absent, the workflow publishes it; when the tag already exists, the workflow
-still completes the build but disables the push so the existing registry
-artifact cannot be overwritten. The image's only tag is the Dockerfile's
-`ARG CODEX_VERSION` value followed by the first 12 hexadecimal characters of
-the pushed commit SHA:
+`linux/amd64` image for `ghcr.io/tsunheimat/codex-webui-docker`. Its immutable
+tag is the Dockerfile's `ARG CODEX_VERSION` value followed by the first 12
+hexadecimal characters of the pushed commit SHA:
 
 ```text
 ghcr.io/tsunheimat/codex-webui-docker:<CODEX_VERSION>-<12-character-commit-sha>
 ```
 
 For example, a Dockerfile version of `0.144.6` and a commit beginning with
-`c126a8cf1c4c` produce the tag `0.144.6-c126a8cf1c4c`. The workflow does not
-publish `latest`, branch-name, or SemVer alias tags. Treat a commit-qualified
-tag as immutable: choose a new tag to roll forward or back. Before every build,
-the workflow uses its short-lived `GITHUB_TOKEN` to perform an authenticated
-GHCR manifest probe. A `404` permits the build to push, a `200` makes the same
-build run without pushing, and authentication, network, token-exchange, or
-unexpected-status failures stop the job. Workflow-level concurrency is keyed
-by the full commit SHA with cancellation disabled, so overlapping branch, tag,
-or rerun executions for the same commit serialize the complete probe, build,
-and conditional-push sequence. The later run waits; after the first run
-publishes, it observes `200`, still rebuilds, and does not push. Consequently,
-rerunning a workflow or pushing the same commit through another ref leaves an
-already-published tag unchanged. The repository's helper prints the exact tag
-and rejects ambiguous Dockerfile declarations or invalid commit SHAs:
+`c126a8cf1c4c` produce the immutable tag `0.144.6-c126a8cf1c4c`. Before every
+build, the workflow uses its short-lived `GITHUB_TOKEN` to perform an
+authenticated GHCR manifest probe. A `404` permits the build to push. A `200`
+still permits the build to complete, but the workflow does not republish or
+replace that immutable tag. Authentication, network, token-exchange, and
+unexpected-status failures stop the job.
+
+Every non-deletion Git tag push, regardless of tag name, updates `latest` only
+after the tagged commit's immutable image has been published or confirmed to
+exist. Deleting a tag does not update the alias because there is no longer a
+tagged commit to publish. The workflow makes `latest` refer to the immutable
+image without rebuilding or replacing the immutable tag. This also happens on
+a rerun when the immutable tag already exists. Branch pushes never create or
+update `latest`, and the workflow does not publish branch-name or Git-tag-name
+aliases. Unlike the version-SHA tag, `latest` is intentionally mutable; if
+tagged commits publish concurrently, the alias operation that completes last
+determines its final value. Deployments that need repeatability should continue
+to use the immutable version-SHA tag.
+
+Workflow-level concurrency is keyed by the full commit SHA with cancellation
+disabled, so overlapping branch, tag, or rerun executions for the same commit
+serialize the complete probe, build, conditional immutable push, and
+tag-ref-only alias sequence. The later run waits; after the first run publishes,
+it observes `200`, still rebuilds, and does not push the immutable tag.
+Consequently, rerunning a workflow or pushing the same commit through another
+ref leaves an already-published immutable tag unchanged. The repository's
+helper prints the exact tag and rejects ambiguous Dockerfile declarations or
+invalid commit SHAs:
 
 ```bash
 scripts/container-image-tag.sh Dockerfile <full-40-character-commit-sha>
