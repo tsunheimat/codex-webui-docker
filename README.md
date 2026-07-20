@@ -87,10 +87,11 @@ Direct `localhost` access remains available without the password screen. LAN req
 
 The repository includes a non-root image that pins Bun and Codex CLI, plus a
 single-replica k3s/Kubernetes deployment with separate persistent Codex state
-and workspace claims. See [deploy/k3s/README.md](./deploy/k3s/README.md) for the
-immutable GHCR image and Git-tag-only `latest` alias policy, operator-owned
-ConfigMap/Secret contract, local manifest validation, and the trusted
-reverse-proxy boundary.
+and workspace claims. See [deploy/k3s/README.md](./deploy/k3s/README.md) for
+automatic stable Codex version releases, the immutable GHCR image and
+Git-tag-only `latest` alias policy, required GitHub repository policy,
+operator-owned ConfigMap/Secret contract, local manifest validation, and the
+trusted reverse-proxy boundary.
 
 > [!WARNING]
 > The supplied manifest explicitly trusts the entire cluster-internal network.

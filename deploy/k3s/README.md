@@ -21,11 +21,12 @@ backend from other Pods with cluster-internal connectivity.
 
 ## Build the image
 
-The Dockerfile pins Bun `1.3.14`, Node.js `24.14.1`, Codex CLI `0.144.6`, and
-build-only node-gyp `11.5.0`. The dependency-stage global node-gyp installation
-and compiler toolchain are not copied into the final runtime image. Node's npm
-and npx remain available alongside Bun for normal mounted-project development
-workflows. Build the image without passing credentials into the build:
+The Dockerfile pins Bun `1.3.14`, Node.js `24.14.1`, Codex CLI through its
+single `ARG CODEX_VERSION`, and build-only node-gyp `11.5.0`. The
+dependency-stage global node-gyp installation and compiler toolchain are not
+copied into the final runtime image. Node's npm and npx remain available
+alongside Bun for normal mounted-project development workflows. Build the image
+without passing credentials into the build:
 
 ```bash
 docker build --pull --tag codex-webui:0.2.0 .
@@ -38,7 +39,7 @@ use the same image.
 
 ## Published GHCR image
 
-Every GitHub push, whether it updates a branch or a tag, builds exactly one
+Every GitHub push, whether it updates a branch or a tag, reconciles exactly one
 `linux/amd64` image for `ghcr.io/tsunheimat/codex-webui-docker`. Its immutable
 tag is the Dockerfile's `ARG CODEX_VERSION` value followed by the first 12
 hexadecimal characters of the pushed commit SHA:
@@ -50,36 +51,73 @@ ghcr.io/tsunheimat/codex-webui-docker:<CODEX_VERSION>-<12-character-commit-sha>
 For example, a Dockerfile version of `0.144.6` and a commit beginning with
 `c126a8cf1c4c` produce the immutable tag `0.144.6-c126a8cf1c4c`. Before every
 build, the workflow uses its short-lived `GITHUB_TOKEN` to perform an
-authenticated GHCR manifest probe. A `404` permits the build to push. A `200`
-still permits the build to complete, but the workflow does not republish or
-replace that immutable tag. Authentication, network, token-exchange, and
-unexpected-status failures stop the job.
+authenticated GHCR manifest probe. A `404` permits exactly one build and push.
+A `200` skips the build completely, so the workflow never republishes or
+replaces that immutable tag. Authentication, network, token-exchange,
+malformed-response, missing-digest, and unexpected-status failures stop the
+job.
 
 Every non-deletion Git tag push, regardless of tag name, updates `latest` only
 after the tagged commit's immutable image has been published or confirmed to
 exist. Deleting a tag does not update the alias because there is no longer a
-tagged commit to publish. The workflow makes `latest` refer to the immutable
-image without rebuilding or replacing the immutable tag. This also happens on
-a rerun when the immutable tag already exists. Branch pushes never create or
-update `latest`, and the workflow does not publish branch-name or Git-tag-name
-aliases. Unlike the version-SHA tag, `latest` is intentionally mutable; if
-tagged commits publish concurrently, the alias operation that completes last
-determines its final value. Deployments that need repeatability should continue
-to use the immutable version-SHA tag.
+tagged commit to publish. The workflow compares the registry digests and only
+changes `latest` when it is missing or points elsewhere. It makes `latest`
+refer to the immutable image without rebuilding or replacing the immutable
+tag. Branch pushes never create or update `latest`, and the workflow does not
+publish branch-name or Git-tag-name aliases. Unlike the version-SHA tag,
+`latest` is intentionally mutable; if tagged commits publish concurrently, the
+alias operation that completes last determines its final value. Deployments
+that need repeatability should continue to use the immutable version-SHA tag.
 
-Workflow-level concurrency is keyed by the full commit SHA with cancellation
-disabled, so overlapping branch, tag, or rerun executions for the same commit
-serialize the complete probe, build, conditional immutable push, and
-tag-ref-only alias sequence. The later run waits; after the first run publishes,
-it observes `200`, still rebuilds, and does not push the immutable tag.
-Consequently, rerunning a workflow or pushing the same commit through another
-ref leaves an already-published immutable tag unchanged. The repository's
-helper prints the exact tag and rejects ambiguous Dockerfile declarations or
-invalid commit SHAs:
+Workflow-level concurrency is keyed by the full source commit SHA with
+cancellation disabled, so overlapping branch, tag, called-workflow, or rerun
+executions for the same commit serialize the complete probe, conditional
+build, immutable push, and optional alias repair. The later run waits; after
+the first run publishes, it observes the complete registry state and exits
+without setting up Buildx or rebuilding. Consequently, rerunning a workflow or
+pushing the same commit through another ref leaves an already-published
+immutable tag unchanged. The repository's helper prints the exact tag and
+rejects ambiguous Dockerfile declarations or invalid commit SHAs:
 
 ```bash
 scripts/container-image-tag.sh Dockerfile <full-40-character-commit-sha>
 ```
+
+## Automatic Codex releases
+
+At minute 17 of every hour, and on manual `workflow_dispatch`, the Codex
+release workflow asks npm for `@openai/codex`'s `dist-tags.latest` value. That
+single npm dist-tag is authoritative. Both the Dockerfile version and npm's
+answer must be an exact stable `MAJOR.MINOR.PATCH` value with no prerelease,
+build metadata, missing component, or leading zero. Network failures,
+malformed responses, and any attempted downgrade fail the run without changing
+Git or GHCR.
+
+If npm reports a newer stable version, the workflow changes the Dockerfile's
+single `ARG CODEX_VERSION`, commits that one file to `main`, and creates the
+lightweight namespaced Git tag `codex-v<version>`. It then calls the shared
+container publication workflow directly for that release commit and reconciles
+`latest`. It does not depend on a `GITHUB_TOKEN`-authenticated commit or tag
+push starting a second workflow.
+
+The same run is safe to retry. If the namespaced release tag is missing, it is
+created. If the immutable image is missing, it is built and pushed. If
+`latest` is missing or has another digest, the alias is repaired from the
+immutable image. Once the tag, immutable image, and `latest` all exist and
+agree, later scheduled or manual runs perform only the npm and registry checks;
+they do not create a commit, move the release tag, set up Buildx, rebuild, or
+rewrite the alias.
+
+Both workflows use only the repository's short-lived `GITHUB_TOKEN`. The
+repository's Actions workflow-token policy must allow the requested write
+permissions. The release workflow requires `contents: write` and
+`packages: write`; the called publication workflow requires `contents: read`
+and `packages: write`. Branch protection or rulesets for `main` must allow
+`github-actions[bot]` to push the version commit without a pull request, and
+tag rules must allow it to create `codex-v*` tags. If any policy blocks those
+operations, the workflow fails closed and an administrator must change the
+repository policy or apply the release commit and tag through an approved
+process. No personal access token or long-lived registry credential is used.
 
 The checked-in manifest deliberately retains the local
 `codex-webui:0.2.0` development image, so it never points at a future or moving

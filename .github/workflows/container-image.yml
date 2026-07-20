@@ -1,9 +1,21 @@
 name: Publish container image
 
-on: push
+on:
+  push:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Full commit SHA to check out and publish
+        required: true
+        type: string
+      publish_latest:
+        description: Reconcile latest to the immutable image
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
-  group: container-image-${{ github.sha }}
+  group: container-image-${{ inputs.source_sha || github.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -12,20 +24,32 @@ permissions:
 
 jobs:
   publish:
-    name: Build and publish linux/amd64
+    name: Reconcile linux/amd64 publication
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+      PUBLISH_LATEST: ${{ inputs.publish_latest || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && github.event.deleted == false) }}
     steps:
       - name: Check out source
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
+          ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
 
-      - name: Derive immutable image tag
+      - name: Validate source commit and derive immutable image tag
         id: image_tag
         shell: bash
         run: |
-          tag="$(./scripts/container-image-tag.sh Dockerfile "$GITHUB_SHA")"
+          set -euo pipefail
+          checked_out_sha="$(git rev-parse HEAD)"
+          resolved_source_sha="$(git rev-parse "${SOURCE_SHA}^{commit}")"
+          if [[ "$checked_out_sha" != "$resolved_source_sha" ]]; then
+            printf 'Expected source object %s to resolve to %s but checked out %s.\n' \
+              "$SOURCE_SHA" "$resolved_source_sha" "$checked_out_sha" >&2
+            exit 1
+          fi
+          tag="$(./scripts/container-image-tag.sh Dockerfile "$checked_out_sha")"
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
@@ -35,99 +59,36 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Check immutable tag availability
+      - name: Reconcile registry state
         id: registry_probe
         shell: bash
         env:
           GHCR_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-          IMAGE_NAME: tsunheimat/codex-webui-docker
-          IMAGE_TAG: ${{ steps.image_tag.outputs.tag }}
         run: |
           set -euo pipefail
-
-          fail() {
-            printf 'GHCR tag probe failed: %s\n' "$1" >&2
-            exit 1
-          }
-
-          if [[ -z "$GHCR_PASSWORD" || -z "$GITHUB_ACTOR" ]]; then
-            fail 'required short-lived GitHub authentication is unavailable'
-          fi
-
-          token_response="$(mktemp)"
-          trap 'rm -f -- "$token_response"' EXIT
-
-          if ! token_status="$(
-            curl --silent --show-error \
-              --connect-timeout 15 \
-              --max-time 30 \
-              --output "$token_response" \
-              --write-out '%{http_code}' \
-              --user "${GITHUB_ACTOR}:${GHCR_PASSWORD}" \
-              --get \
-              --data-urlencode 'service=ghcr.io' \
-              --data-urlencode "scope=repository:${IMAGE_NAME}:pull" \
-              https://ghcr.io/token
-          )"; then
-            fail 'registry token request encountered a network or protocol error'
-          fi
-
-          if [[ "$token_status" != '200' ]]; then
-            fail "registry token request returned unexpected HTTP status ${token_status}"
-          fi
-
-          if ! registry_token="$(jq -er '(.token // .access_token) | strings | select(length > 0)' "$token_response")"; then
-            fail 'registry token response did not contain a usable bearer token'
-          fi
-          if [[ ! "$registry_token" =~ ^[-A-Za-z0-9._~+/]+=*$ ]]; then
-            fail 'registry token response contained an invalid bearer token'
-          fi
-          printf '::add-mask::%s\n' "$registry_token"
-
-          if ! manifest_status="$(
-            curl --silent --show-error \
-              --connect-timeout 15 \
-              --max-time 30 \
-              --output /dev/null \
-              --write-out '%{http_code}' \
-              --head \
-              --header "Authorization: Bearer ${registry_token}" \
-              --header 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-              "https://ghcr.io/v2/${IMAGE_NAME}/manifests/${IMAGE_TAG}"
-          )"; then
-            fail 'manifest probe encountered a network or protocol error'
-          fi
-
-          case "$manifest_status" in
-            200)
-              printf 'Existing immutable tag found; the image will build without pushing.\n'
-              printf 'push=false\n' >> "$GITHUB_OUTPUT"
-              ;;
-            404)
-              printf 'Immutable tag is absent; the image will build and push.\n'
-              printf 'push=true\n' >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              fail "manifest probe returned unexpected HTTP status ${manifest_status}"
-              ;;
-          esac
+          ./scripts/registry-manifest-state.sh \
+            tsunheimat/codex-webui-docker \
+            "${{ steps.image_tag.outputs.tag }}" \
+            "$PUBLISH_LATEST" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
+        if: steps.registry_probe.outputs.push == 'true' || steps.registry_probe.outputs.update_latest == 'true'
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
 
-      - name: Build image and publish only if absent
+      - name: Build and publish missing immutable image
+        if: steps.registry_probe.outputs.push == 'true'
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: .
           file: ./Dockerfile
           platforms: linux/amd64
-          push: ${{ steps.registry_probe.outputs.push }}
+          push: true
           provenance: false
           sbom: false
           tags: ghcr.io/tsunheimat/codex-webui-docker:${{ steps.image_tag.outputs.tag }}
 
       - name: Point latest at tagged commit
-        if: startsWith(github.ref, 'refs/tags/') && github.event.deleted == false
+        if: steps.registry_probe.outputs.update_latest == 'true'
         shell: bash
         env:
           IMAGE_NAME: ghcr.io/tsunheimat/codex-webui-docker

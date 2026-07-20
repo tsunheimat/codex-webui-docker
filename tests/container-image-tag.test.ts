@@ -47,9 +47,13 @@ describe("container image tag contract", () => {
   });
 
   test("derives the sole tag from the real Dockerfile and a full Git SHA", () => {
-    const result = runHelper(readFileSync(join(root, "Dockerfile"), "utf8"));
+    const dockerfile = readFileSync(join(root, "Dockerfile"), "utf8");
+    const currentVersion = dockerfile.match(/^ARG CODEX_VERSION=(\d+\.\d+\.\d+)$/m)?.[1];
+    const result = runHelper(dockerfile);
+
+    expect(currentVersion).toBeDefined();
     expect(result.exitCode, result.stderr).toBe(0);
-    expect(result.stdout).toBe("0.144.6-abcdef012345\n");
+    expect(result.stdout).toBe(`${currentVersion}-abcdef012345\n`);
     expect(result.stderr).toBe("");
   });
 
